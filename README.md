@@ -1,24 +1,85 @@
-# OminiX-Cuda · 通用 CUDA 算子
+# OminiX-Cuda (`ominix-cuda-ops`)
 
-v0.1.0 · L0 · 2026-12-17　[项目优化规则](../OminiX-ds4f-Cuda/CUDA-PLAN.md#optimization-policy) · [实测与限制](../OminiX-ds4f-Cuda/reports/phase1/index.html)
+Standalone, framework-agnostic **NVIDIA Blackwell (`SM120`) CUDA / Triton operator library and multi-GPU hardware screening suite** targeting **`DeepSeek-V4.1-Flash-1214`** (`8× RTX PRO 6000 Blackwell Max-Q`).
 
-本仓提供可独立复用的 GPU 算子。当前只使用 [DeepSeek-V4.1-Flash-1214](../OminiX-ds4f-Cuda/configs/models/1214.json) 的形状和八卡实测进行项目验收。模型仓负责权重生命周期、模型开关、引擎与通信。当前实现是 Triton CUDA 残差门控，针对静态两组权重预计算 FP32 乘积。更新权重后须重新打包。仅在模型仓显式传入 `--packed-gate` 时接入，默认关闭该候选，三项生产优化始终开启。
+- **Architecture guide:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **Benchmark & verification report:** [reports/BENCHMARK_REPORT.md](reports/BENCHMARK_REPORT.md)
+- **Companion model & OASP engine repo:** [OminiX-ds4f-Cuda](../OminiX-ds4f-Cuda/README.md) · [SPEC.md](../OminiX-ds4f-Cuda/SPEC.md)
 
-| 目录 | 工作范围 |
-|---|---|
-| [python/ominix_cuda](python/ominix_cuda/gate.py) | CUDA 内核、参数校验、Python 接口、当前流与图重放 |
-| [reference](reference/gate.py) | PyTorch 对照 |
-| [tests](tests/test_gate.py) | 形状、数值、空输入、异步流、图重放 |
-| [benchmarks](benchmarks/gate.py) | SGLang 原实现和候选在相同数据上的 CUDA Event 延迟 |
+---
 
-[八卡筛查脚本](benchmarks/eight_gpu.py) 用于 L6 通信、设备拷贝和 BF16 矩阵乘法诊断。单独记录各卡样本，不能代替真实推理。
+## Adaptation & Operator Status (as of 2026-12-21)
 
-下方为单算子开发示例。当前环境只允许独占八卡、前台执行，不单独占用部分卡。要求 Linux、Python 3.12、GPU 版 PyTorch、Triton，微基准还需同级模型仓的 sglang-opt 环境。
+> **Scope note:** This repository holds decoupled GPU operators, PyTorch references, unit/CUDA-Graph parity tests, and 8-GPU hardware screening scripts (`ominix-cuda-ops`). Engine-level SGLang integration, Engram VMM, and the Rust OASP gateway live in `OminiX-ds4f-Cuda`.
 
+| # | Module | Scope | Parity / Correctness | Hardware Verdict (`SM120`) | Status |
+| :---: | :--- | :--- | :--- | :--- | :---: |
+| 1 | `python/ominix_cuda/gate.py` | Triton packed-weight residual gate (`pack_weights`, `residual_gate`) | `warps=4` matches ref; `warps=2/8` partial mismatch | `warps=4` does not beat SGLang `fused_engram_gate` | **Retained Opt-In** (`--packed-gate`, default OFF) |
+| 2 | `benchmarks/eight_gpu.py` | 8-GPU L6 NCCL AllReduce (`1..8192 × 5120`), D2D copy, `4096³` BF16 GEMM & CG profiler | Enforces `exact == True` across all 8 ranks | Blocked while G1 exposes 7 GPUs (`0..6`) | **Pending 8-GPU window** |
+| 3 | *Planned extraction* | `sm120_wo_a_mxfp8`, `sm120_mhc_bf16x3`, `sm120_routed_mxfp8_gather`, `PinnedShmPairWorkspace`, `IntraNumaSparseIpcWorkspace` | Tier 0 verified in `OminiX-ds4f-Cuda` (`cos=0.99930` / `0.0` bit-exact, 50× CG) | `1.04×–2.72×` Tier 0 gains on G1 (1/2/4 GPUs) | **Extraction queued after 8-GPU Tier 2** |
+
+---
+
+## Known Issues & Limitations
+
+1. **`residual_gate` Not Promoted**: Across `tokens ∈ {1, 16, 128, 2048}` (`H=4, D=5120`, 64× CUDA Graph replay × 11 rounds), `warps=4` did not outperform upstream `fused_engram_gate`, and `warps=2 / 8` exhibited elementwise rounding differences on some inputs. It remains disabled by default.
+2. **8-GPU Screening Blocked by Hardware Availability**: `benchmarks/eight_gpu.py` requires 8 exclusive SM120 GPUs (`WORLD_SIZE == device_count == 8`). During the current 7-GPU window on G1, 1/2/4-GPU microbenchmarks run via `OminiX-ds4f-Cuda/scripts/sglang_opt/microbench/`.
+3. **Dual-Socket PCIe Safety**: Running `eight_gpu.py` with `NCCL_P2P_LEVEL=SYS` on dual-socket SM120 nodes risks a physical host hard-reboot; always enforce `NCCL_P2P_LEVEL=NODE`, `NCCL_IB_DISABLE=1`, and `unset NCCL_IB_HCA`.
+4. **No CPU-Only Unit Tests Yet**: `tests/test_gate.py` requires a CUDA device; CI validation without GPU hardware is not yet wired.
+
+---
+
+## Remaining Verification Checklist
+
+- [ ] Run `benchmarks/eight_gpu.py` on 8 exclusive SM120 GPUs (both `NCCL_P2P_READ_ENABLE` unset and `=1`, strictly with `NCCL_P2P_LEVEL=NODE`) once GPU 7 returns, and archive `summary.json` into `reports/`.
+- [ ] Extract Tier 2-approved SM120 operators (`sm120_wo_a_mxfp8`, `sm120_mhc_bf16x3`, `PinnedShmPairWorkspace`, `IntraNumaSparseIpcWorkspace`) from `OminiX-ds4f-Cuda` into `python/ominix_cuda/` with standalone PyTorch references and 50× CUDA Graph replay tests.
+- [ ] Add CPU input-validation tests so `pytest` / `unittest` can run in 0-GPU CI environments.
+
+---
+
+## Quick Start & Reproducible Verification
+
+### Prerequisites
+- Linux with NVIDIA SM120 GPU(s), Python `>= 3.11` (tested on 3.12), CUDA-enabled PyTorch, Triton.
+- `benchmarks/gate.py` additionally requires the sibling `OminiX-ds4f-Cuda` SGLang environment to import `fused_engram_gate` for side-by-side comparison.
+
+### Install (Editable)
 ```bash
-source OminiX-ds4f-Cuda/ops/phase1/env.sh opt
-python -B OminiX-Cuda/tests/test_gate.py
-python -B OminiX-Cuda/benchmarks/gate.py
+pip install -e . --no-build-isolation --no-deps
 ```
 
-每次图重放执行 64 次，11 轮取中位数。若一轮 0.160 ms，则每次 0.160×1000/64=2.5 µs。算子开发者核对逐元素相等与异常分支，性能工程师核对整机回归。此次 4 warps 未胜过原实现，2 与 8 warps 部分输入不完全一致，均不晋级。
+### Run Single-Operator Parity & CUDA Graph Microbenchmark
+```bash
+source ../OminiX-ds4f-Cuda/ops/phase1/env.sh opt
+python3 -B tests/test_gate.py
+python3 -B benchmarks/gate.py
+```
+
+### Run 8-GPU L6 Hardware Screening (Exclusive 8× SM120)
+```bash
+export NCCL_P2P_LEVEL=NODE
+export NCCL_IB_DISABLE=1
+unset NCCL_IB_HCA
+
+torchrun --nproc_per_node=8 benchmarks/eight_gpu.py ./results/eight_gpu_baseline
+NCCL_P2P_READ_ENABLE=1 torchrun --nproc_per_node=8 benchmarks/eight_gpu.py ./results/eight_gpu_p2p_read
+```
+
+---
+
+## Repository Layout
+
+| Path | Responsibility |
+| :--- | :--- |
+| `python/ominix_cuda/` (`__init__.py`, `gate.py`) | Standalone Triton/CUDA kernels, input validation, stream & CUDA Graph replay APIs |
+| `reference/` (`gate.py`) | Pure PyTorch reference implementations for numerical parity |
+| `tests/` (`test_gate.py`) | Shape, numerical parity, empty-tensor, async-stream, and CUDA Graph replay tests |
+| `benchmarks/` (`gate.py`, `eight_gpu.py`) | CUDA Event microbenchmarks and 8-GPU L6 NCCL/D2D/GEMM screening harness |
+| `docs/ARCHITECTURE.md` | Architecture, SM120 dual-NUMA constraints, and operator extraction roadmap |
+| `reports/BENCHMARK_REPORT.md` | Hardware benchmark verdicts, known issues, and verification backlog |
+
+---
+
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

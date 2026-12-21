@@ -2,7 +2,7 @@
 
 `OminiX-Cuda` (`ominix-cuda-ops`) is the decoupled, framework-agnostic CUDA/Triton operator and multi-GPU hardware screening repository supporting **`DeepSeek-V4.1-Flash-1214`** on **NVIDIA Blackwell (`SM120`, RTX PRO 6000 Blackwell Max-Q)**.
 
-Model weight lifecycle, SGLang engine integration, parallel scheduling, Engram VMM, and the Rust OASP gateway live in the companion engine repository [OminiX-ds4f-Cuda](../OminiX-ds4f-Cuda/README.md).
+Model weight lifecycle, SGLang engine integration, parallel scheduling, Engram VMM, and the Rust OASP gateway live in the companion engine repository [OminiX-ds4f-Cuda](https://github.com/OminiX-ai/OminiX-ds4f-Cuda).
 
 ---
 

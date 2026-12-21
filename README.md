@@ -1,10 +1,10 @@
-# OminiX-Cuda (`ominix-cuda-ops`)
+# OminiX-Cuda-ops (`ominix-cuda-ops`)
 
 Standalone, framework-agnostic **NVIDIA Blackwell (`SM120`) CUDA / Triton operator library and multi-GPU hardware screening suite** targeting **`DeepSeek-V4.1-Flash-1214`** (`8× RTX PRO 6000 Blackwell Max-Q`).
 
 - **Architecture guide:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **Benchmark & verification report:** [reports/BENCHMARK_REPORT.md](reports/BENCHMARK_REPORT.md)
-- **Companion model & OASP engine repo:** [OminiX-ds4f-Cuda](../OminiX-ds4f-Cuda/README.md) · [SPEC.md](../OminiX-ds4f-Cuda/SPEC.md)
+- **Companion model & OASP engine repo:** [OminiX-ds4f-Cuda](https://github.com/OminiX-ai/OminiX-ds4f-Cuda) · [SPEC.md](https://github.com/OminiX-ai/OminiX-ds4f-Cuda/blob/main/SPEC.md)
 
 ---
 

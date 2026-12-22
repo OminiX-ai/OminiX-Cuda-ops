@@ -75,7 +75,13 @@ class TestCpuValidation(unittest.TestCase):
 
     def test_extracted_operator_modules_syntax_and_zero_sglang_deps(self):
         pkg = ROOT / "python/ominix_cuda"
-        for fname in ("gate.py", "mxfp8_epilogue.py", "sm120_wo_a_mxfp8.py", "sm120_p2_comm.py"):
+        for fname in (
+            "gate.py",
+            "mxfp8_epilogue.py",
+            "sm120_wo_a_mxfp8.py",
+            "sm120_p2_comm.py",
+            "sm120_fp8_block_gemv.py",
+        ):
             src = (pkg / fname).read_text()
             tree = ast.parse(src, filename=fname)
             for node in ast.walk(tree):

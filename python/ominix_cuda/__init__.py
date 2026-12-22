@@ -11,6 +11,7 @@ __all__ = [
     "mxfp8_epilogue",
     "sm120_wo_a_mxfp8",
     "sm120_p2_comm",
+    "sm120_fp8_block_gemv",
 ]
 
 
@@ -61,7 +62,7 @@ def __getattr__(name: str):
         from ominix_cuda import gate
 
         return getattr(gate, name)
-    if name in ("mxfp8_epilogue", "sm120_wo_a_mxfp8", "sm120_p2_comm"):
+    if name in ("mxfp8_epilogue", "sm120_wo_a_mxfp8", "sm120_p2_comm", "sm120_fp8_block_gemv"):
         import importlib
 
         return importlib.import_module(f"ominix_cuda.{name}")

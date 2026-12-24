@@ -10,6 +10,7 @@ __all__ = [
     "residual_gate",
     "mxfp8_epilogue",
     "sm120_wo_a_mxfp8",
+    "sm120_mxfp8_splitk",
     "sm120_p2_comm",
     "sm120_fp8_block_gemv",
 ]

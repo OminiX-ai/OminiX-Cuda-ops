@@ -79,6 +79,7 @@ class TestCpuValidation(unittest.TestCase):
             "gate.py",
             "mxfp8_epilogue.py",
             "sm120_wo_a_mxfp8.py",
+            "sm120_mxfp8_splitk.py",
             "sm120_p2_comm.py",
             "sm120_fp8_block_gemv.py",
         ):

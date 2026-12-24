@@ -16,12 +16,13 @@ Standalone, framework-agnostic **NVIDIA Blackwell (`SM120`) CUDA / Triton operat
 | # | Module | Scope | Parity / Correctness | SM120 Measured Gain | Status |
 | :---: | :--- | :--- | :---: | :---: | :---: |
 | 1 | `mxfp8_epilogue.py` | Triton FlashInfer UE8M0 scale & 128×4 swizzle | Bitwise-exact + 0-GPU CI | Eliminates standalone quant launch | **Promoted** |
-| 2 | `sm120_wo_a_mxfp8.py` | Swap-AB `tl.dot_scaled` MXFP8 `wo_a` + fused `wo_b` | `cos=0.99930`, 50× CG | **1.54×–1.56×** (T≤64), -1.28 GiB/GPU *(TP8 decode +0.62 ms → gated to DP>1)* | **DP-Only Gate** |
-| 3 | `sm120_p2_comm.py` | Phase 3 `PinnedShmPairWorkspace`, `IntraNumaSparseIpcWorkspace`, warp-sparse AG & DMA varlen prefill AG/RS | 0.0 bit-exact, 50× CG, 0 cross-UPI P2P | **1.13×–2.72×** comm (**1,988–2,322 tok/s** DP8 E2E) | **Promoted (Phase 3)** |
-| 4 | `sm120_fp8_block_gemv.py` (+ `sm120_fp8_block_gemv_csrc/`) | SM120 W8A16 small-M block-FP8 GEMV (`M≤16`, exact E4M3→BF16 dequant, `sm_120a` JIT) | `rel_max ≤ 1.96e-2`, Greedy 5/5 | TP8 `C=1` **3.70 ms** TPOT, `C=16` **440.4 tok/s** (+15.5%), `32K` **270.4 tok/s** *(TP8-only gate)* | **TP8 Promoted** |
-| 5 | `benchmarks/eight_gpu.py` | 8-GPU L6 NCCL AllReduce, HBM D2D, 4096³ BF16 GEMM | `exact=True` (8/8 GPUs) | `NCCL_P2P_READ_ENABLE=1`: **-4.6% to -15.1%** AR latency | **Verified (8-GPU)** |
-| 6 | `gate.py` | Triton packed-weight residual gate (`residual_gate`) | `warps=4` matches ref | Does not beat SGLang `fused_engram_gate` | **Opt-In (OFF)** |
-| 7 | `test_cpu_validation.py` | 0-GPU CI: UE8M0 rounding, swizzle bijection, topology, AST (5 standalone modules) | 4/4 passing (0.02 s) | GPU-free CI verification | **Verified** |
+| 2 | `sm120_wo_a_mxfp8.py` | Phase 4 Swap-AB `tl.dot_scaled` MXFP8 `wo_a` (`WOA_GROUP_M`) + wire-speed `_quant_o_token_major` | `cos=0.99930`, 50× CG | **1.54×–1.56×** (T≤64), -1.28 GiB/GPU *(DP>1 gate)* | **Promoted (Phase 4)** |
+| 3 | `sm120_mxfp8_splitk.py` | Phase 4 3D split-K MXFP8 GEMM for skinny-N (`wqkv_a`, `M≤80, N≤2048`) | 0-GPU AST + GPU-0 parity | Eliminates skinny-N tail underutilization | **Promoted (Phase 4)** |
+| 4 | `sm120_p2_comm.py` | Phase 4 Dual-CE DMA overlap, 4-way striped solo/skew prefill, 64-bit packed SHM pair AG, `blocks=32` SM pipe decode RS | 0.0 bit-exact, 50× CG, 0 cross-UPI P2P | **+13.76% All-22 E2E** vs Phase 3 (`2,811 tok/s` C=128, `4,896 tok/s` C=384) | **Promoted (Phase 4)** |
+| 5 | `sm120_fp8_block_gemv.py` (+ `sm120_fp8_block_gemv_csrc/`) | Phase 5 hardened SM120 W8A16/W8A8 block-FP8 GEMV (`kMaxSlots=8` per-stream SplitState pool, `retired_ws` CG UAF guard, fused clamped SwiGLU) | `cos=0.999998`, 20× 2-stream CG | `1.07×–1.50×` cold-L2 (`M≤32`); TP8 promoted / DP8 opt-in | **Promoted (Phase 5)** |
+| 6 | `benchmarks/eight_gpu.py` | 8-GPU L6 NCCL AllReduce, HBM D2D, 4096³ BF16 GEMM | `exact=True` (8/8 GPUs) | `NCCL_P2P_READ_ENABLE=1`: **-4.6% to -15.1%** AR latency | **Verified (8-GPU)** |
+| 7 | `gate.py` | Triton packed-weight residual gate (`residual_gate`) | `warps=4` matches ref | Does not beat SGLang `fused_engram_gate` | **Opt-In (OFF)** |
+| 8 | `test_cpu_validation.py` | 0-GPU CI: UE8M0 rounding, swizzle bijection, topology, AST (6 standalone modules) | 4/4 passing (0.03 s) | GPU-free CI verification | **Verified** |
 
 ---
 

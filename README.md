@@ -68,7 +68,7 @@
 
 ## 📊 8-GPU SM120 L6 Screening Summary
 
-Screened on **8× NVIDIA RTX PRO 6000 Blackwell Max-Q** (`NCCL_P2P_LEVEL=NODE`, `NCCL_IB_DISABLE=1`, `unset NCCL_IB_HCA`):
+Screened on **8× NVIDIA RTX PRO 6000 Blackwell Max-Q** (`NCCL_P2P_LEVEL=PHB`, `NCCL_IB_DISABLE=1`, `unset NCCL_IB_HCA`):
 
 - **Per-GPU Uniformity**: HBM D2D copy **`1,464.5–1,468.8 GB/s`** (`<0.3%` spread); `4096³` BF16 GEMM **`303.3–312.6 TFLOP/s`**.
 
@@ -86,7 +86,7 @@ Full screening report: [reports/BENCHMARK_REPORT.md](reports/BENCHMARK_REPORT.md
 
 ## 🚀 Quick Start
 
-> **Dual-Socket PCIe Safety**: Never run `eight_gpu.py` or multi-GPU jobs with `NCCL_P2P_LEVEL=SYS` on dual-socket SM120 hosts (risks host PCIe hard-reboot). Always enforce `NCCL_P2P_LEVEL=NODE`, `NCCL_IB_DISABLE=1`, and `unset NCCL_IB_HCA`.
+> **Dual-Socket PCIe Safety**: Never run `eight_gpu.py` or multi-GPU jobs with `NCCL_P2P_LEVEL=SYS` on dual-socket SM120 hosts (risks host PCIe hard-reboot; `NODE` is not a valid NCCL level). Always enforce official `NCCL_P2P_LEVEL=PHB`, `NCCL_IB_DISABLE=1`, and `unset NCCL_IB_HCA`.
 
 ```bash
 # 1. Run 0-GPU CI validation anywhere (no CUDA required)
@@ -110,7 +110,7 @@ nvcc -O3 -std=c++17 -arch=sm_120a --shared -Xcompiler "-fPIC -fopenmp" \
 # 3. Editable Python operator install & 8-GPU L6 screening
 pip install -e . --no-build-isolation --no-deps
 python3 -B tests/test_gate.py
-NCCL_P2P_LEVEL=NODE NCCL_IB_DISABLE=1 NCCL_P2P_READ_ENABLE=1 \
+NCCL_P2P_LEVEL=PHB NCCL_IB_DISABLE=1 NCCL_P2P_READ_ENABLE=1 \
   torchrun --nproc_per_node=8 benchmarks/eight_gpu.py
 ```
 

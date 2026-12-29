@@ -65,7 +65,7 @@ nvcc -O3 -std=c++17 -arch=sm_120a --shared -Xcompiler "-fPIC -fopenmp" \
   csrc/minimax_h3/h3_decoders.cu -lcublas -lcublasLt -o build/libminimax_h3_cuda.so
 
 # 3. 8 卡 SM120 L6 通信微基准（严禁在双路 PCIe 主机设置 NCCL_P2P_LEVEL=SYS）
-NCCL_P2P_LEVEL=NODE NCCL_IB_DISABLE=1 NCCL_P2P_READ_ENABLE=1 \
+NCCL_P2P_LEVEL=PHB NCCL_IB_DISABLE=1 NCCL_P2P_READ_ENABLE=1 \
   torchrun --nproc_per_node=8 benchmarks/eight_gpu.py
 ```
 

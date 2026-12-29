@@ -16,7 +16,7 @@ nvcc -O3 -std=c++17 -arch=sm_120a \
 
 echo "[build_sm120] Compiling qwen_tts_native_bench..."
 g++ -O3 -std=c++17 -Wall -Wextra -Wno-unused-parameter \
-  -I"${SRC_DIR}" \
+  -I"${SRC_DIR}" -I/usr/local/cuda/include \
   "${SRC_DIR}/qwen_tts_native_bench.cpp" \
   -L"${OUT_DIR}" -lqwen_tts_cuda \
   -Wl,-rpath,"${OUT_DIR}" \

@@ -818,9 +818,8 @@ __global__ void swiglu_bf16_kernel(
     d_out[idx] = __float2bfloat16(silu_g * u);
 }
 
-// 12. SM120 Native FP8 E4M3 Weight x BF16 Activation Warp-Specialized GEMV/GEMM (B = 1..16)
-// 128 threads = 4 warps; each warp computes 4 output rows across all B batch items using 128-bit uint4 FP8 loads!
-template <int MAX_B>
+// 12. SM120 Native FP8 E4M3 Weight x BF16 Activation Warp-Specialized GEMV/GEMM (Grid: ((N+15)/16, B, 1))
+// Uses the proven zero-spill single-row-per-blockIdx.y design (<48 regs, 128-bit uint4 FP8 loads) for all B = 1..16!
 __global__ void sm120_fp8_gemv_bf16_kernel(
     const __nv_bfloat16* __restrict__ d_x,          // [B, K]
     const __nv_fp8_storage_t* __restrict__ d_w_fp8, // [N, K] (16-byte aligned, K multiple of 512)
@@ -830,42 +829,29 @@ __global__ void sm120_fp8_gemv_bf16_kernel(
     int B,
     int N,
     int K) {
+    const int b = blockIdx.y;
+    if (b >= B) return;
     const int tid = threadIdx.x; // 128 threads
     const int wid = tid >> 5;    // 0..3
     const int lane = tid & 31;   // 0..31
     const int n0 = (blockIdx.x * 4 + wid) * 4; // 16 rows per CTA
 
-    __shared__ __nv_bfloat16 s_x[MAX_B][512];
+    const __nv_bfloat16* x_row = d_x + static_cast<size_t>(b) * K;
+    __shared__ __nv_bfloat16 s_x[512];
 
-    float acc[MAX_B][4];
-    #pragma unroll
-    for (int b = 0; b < MAX_B; ++b) {
-        #pragma unroll
-        for (int r = 0; r < 4; ++r) acc[b][r] = 0.0f;
-    }
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
     for (int k_base = 0; k_base < K; k_base += 512) {
-        // Cooperative load of X[0..B-1, k_base .. k_base + 511] into shared memory
-        for (int idx = tid; idx < B * 512; idx += 128) {
-            int bi = idx >> 9;
-            int ki = idx & 511;
-            s_x[bi][ki] = (k_base + ki < K)
-                              ? d_x[static_cast<size_t>(bi) * K + k_base + ki]
-                              : __float2bfloat16(0.0f);
+        for (int ki = tid; ki < 512; ki += 128) {
+            s_x[ki] = (k_base + ki < K) ? x_row[k_base + ki] : __float2bfloat16(0.0f);
         }
         __syncthreads();
 
         const int k_lane = lane * 16;
-        // Preload X values for this lane into registers across B
-        float xv[MAX_B][16];
+        float xv[16];
         #pragma unroll
-        for (int b = 0; b < MAX_B; ++b) {
-            if (b < B) {
-                #pragma unroll
-                for (int j = 0; j < 16; ++j) {
-                    xv[b][j] = __bfloat162float(s_x[b][k_lane + j]);
-                }
-            }
+        for (int j = 0; j < 16; ++j) {
+            xv[j] = __bfloat162float(s_x[k_lane + j]);
         }
 
         #pragma unroll
@@ -876,26 +862,14 @@ __global__ void sm120_fp8_gemv_bf16_kernel(
                     d_w_fp8 + static_cast<size_t>(n) * K + k_base + k_lane);
                 const uint16_t* pairs = reinterpret_cast<const uint16_t*>(&w_u4);
 
-                float wf[16];
+                float s = 0.0f;
                 #pragma unroll
                 for (int p = 0; p < 8; ++p) {
                     __half2_raw h2r = __nv_cvt_fp8x2_to_halfraw2(pairs[p], __NV_E4M3);
                     float2 f2 = __half22float2(*reinterpret_cast<const __half2*>(&h2r));
-                    wf[p * 2 + 0] = f2.x;
-                    wf[p * 2 + 1] = f2.y;
+                    s += f2.x * xv[p * 2 + 0] + f2.y * xv[p * 2 + 1];
                 }
-
-                #pragma unroll
-                for (int b = 0; b < MAX_B; ++b) {
-                    if (b < B) {
-                        float s = 0.0f;
-                        #pragma unroll
-                        for (int j = 0; j < 16; ++j) {
-                            s += wf[j] * xv[b][j];
-                        }
-                        acc[b][r] += s;
-                    }
-                }
+                acc[r] += s;
             }
         }
         __syncthreads();
@@ -905,19 +879,13 @@ __global__ void sm120_fp8_gemv_bf16_kernel(
     for (int r = 0; r < 4; ++r) {
         const int n = n0 + r;
         if (n < N) {
-            const float sc = d_scale_row[n];
-            #pragma unroll
-            for (int b = 0; b < MAX_B; ++b) {
-                if (b < B) {
-                    float sum = warp_reduce_sum(acc[b][r]);
-                    if (lane == 0) {
-                        float val = sum * sc;
-                        if (d_residual) {
-                            val += __bfloat162float(d_residual[static_cast<size_t>(b) * N + n]);
-                        }
-                        d_y[static_cast<size_t>(b) * N + n] = __float2bfloat16(val);
-                    }
+            float sum = warp_reduce_sum(acc[r]);
+            if (lane == 0) {
+                float val = sum * d_scale_row[n];
+                if (d_residual) {
+                    val += __bfloat162float(d_residual[static_cast<size_t>(b) * N + n]);
                 }
+                d_y[static_cast<size_t>(b) * N + n] = __float2bfloat16(val);
             }
         }
     }
@@ -1473,18 +1441,9 @@ void launch_sm120_fp8_gemv_bf16(
     int N,
     int K,
     cudaStream_t stream) {
-    const unsigned int blocks = static_cast<unsigned int>((N + 15) / 16);
-    if (B <= 1) {
-        sm120_fp8_gemv_bf16_kernel<1><<<blocks, 128, 0, stream>>>(d_x, d_w_fp8, d_scale_row, d_residual, d_y, B, N, K);
-    } else if (B <= 2) {
-        sm120_fp8_gemv_bf16_kernel<2><<<blocks, 128, 0, stream>>>(d_x, d_w_fp8, d_scale_row, d_residual, d_y, B, N, K);
-    } else if (B <= 4) {
-        sm120_fp8_gemv_bf16_kernel<4><<<blocks, 128, 0, stream>>>(d_x, d_w_fp8, d_scale_row, d_residual, d_y, B, N, K);
-    } else if (B <= 8) {
-        sm120_fp8_gemv_bf16_kernel<8><<<blocks, 128, 0, stream>>>(d_x, d_w_fp8, d_scale_row, d_residual, d_y, B, N, K);
-    } else {
-        sm120_fp8_gemv_bf16_kernel<16><<<blocks, 128, 0, stream>>>(d_x, d_w_fp8, d_scale_row, d_residual, d_y, B, N, K);
-    }
+    if (B <= 0 || N <= 0 || K <= 0) return;
+    dim3 grid(static_cast<unsigned int>((N + 15) / 16), static_cast<unsigned int>(B), 1);
+    sm120_fp8_gemv_bf16_kernel<<<grid, 128, 0, stream>>>(d_x, d_w_fp8, d_scale_row, d_residual, d_y, B, N, K);
 }
 
 void launch_unpack_fp8_rowscale_to_bf16(

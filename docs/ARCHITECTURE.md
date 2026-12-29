@@ -27,7 +27,7 @@ flowchart LR
 
 - **GPUs**: 8× NVIDIA RTX PRO 6000 Blackwell Max-Q (`SM120`, 96 GiB GDDR7/GPU).
 - **Interconnect**: Dual-socket PCIe Gen5 without NVLink (`NUMA 0`: `GPU 0..3`, `NUMA 1`: `GPU 4..7`).
-- **Mandatory Safety Constraint**: Never enable `NCCL_P2P_LEVEL=SYS` during multi-GPU screening or CUDA Graph capture (triggers physical host hard-reboot). Always run `eight_gpu.py` and NCCL tests with `NCCL_P2P_LEVEL=NODE`, `NCCL_IB_DISABLE=1`, and `unset NCCL_IB_HCA`.
+- **Mandatory Safety Constraint**: Never enable `NCCL_P2P_LEVEL=SYS` during multi-GPU screening or CUDA Graph capture (triggers physical host hard-reboot; `NODE` is not a valid NCCL value). Always run `eight_gpu.py` and NCCL tests with official `NCCL_P2P_LEVEL=PHB`, `NCCL_IB_DISABLE=1`, and `unset NCCL_IB_HCA`.
 
 ---
 

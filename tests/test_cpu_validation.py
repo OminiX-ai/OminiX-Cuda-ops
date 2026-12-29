@@ -66,10 +66,11 @@ class TestCpuValidation(unittest.TestCase):
         topo = ominix_cuda.dual_numa_topology(8)
         self.assertEqual(topo["numa_groups"], [(0, 1, 2, 3), (4, 5, 6, 7)])
         self.assertEqual(topo["cross_numa_pairs"], [(0, 4), (1, 5), (2, 6), (3, 7)])
-        self.assertEqual(topo["required_env"]["NCCL_P2P_LEVEL"], "NODE")
+        self.assertEqual(topo["required_env"]["NCCL_P2P_LEVEL"], "PHB")
         self.assertEqual(topo["required_env"]["NCCL_P2P_READ_ENABLE"], "1")
         self.assertEqual(topo["required_env"]["SGLANG_ENABLE_PCIE_IPC_ALLREDUCE"], "1")
         self.assertEqual(topo["forbidden_env"]["NCCL_P2P_LEVEL"], "SYS")
+        self.assertIn("NODE", topo["invalid_nccl_p2p_levels"])
         with self.assertRaises(ValueError):
             ominix_cuda.dual_numa_topology(4)
 

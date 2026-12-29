@@ -49,12 +49,13 @@ def dual_numa_topology(world_size: int = 8) -> dict:
         "numa_groups": [(0, 1, 2, 3), (4, 5, 6, 7)],
         "cross_numa_pairs": [(0, 4), (1, 5), (2, 6), (3, 7)],
         "required_env": {
-            "NCCL_P2P_LEVEL": "NODE",
+            "NCCL_P2P_LEVEL": "PHB",
             "NCCL_P2P_READ_ENABLE": "1",
             "NCCL_IB_DISABLE": "1",
             "SGLANG_ENABLE_PCIE_IPC_ALLREDUCE": "1",
         },
         "forbidden_env": {"NCCL_P2P_LEVEL": "SYS"},
+        "invalid_nccl_p2p_levels": ("NODE", "SYS"),
     }
 
 

@@ -419,8 +419,11 @@ struct QImg21EngineHandle {
     std::atomic<int> pause_action{0};
     std::atomic<int64_t> pause_req_ns{0};
     std::atomic<double> last_pause_lat_ms{0.0};
+    std::atomic<int> in_subgraph_loop{0};
+    std::atomic<int> parked_at_yield{0};
     std::mutex yield_mu;
     std::condition_variable yield_cv;
+    std::condition_variable yield_ack_cv;
     std::mutex engine_mu;
 
     void destroy_subgraphs() {
@@ -1399,17 +1402,21 @@ struct QImg21EngineHandle {
             clock_t_hr::now().time_since_epoch()).count();
         if (req_ns > 0 && now_ns >= req_ns) {
             last_pause_lat_ms.store(static_cast<double>(now_ns - req_ns) / 1.0e6, std::memory_order_release);
+            pause_req_ns.store(0, std::memory_order_release);
         }
         yield_cnt_acc++;
 
         std::unique_lock<std::mutex> lk(yield_mu);
+        parked_at_yield.store(1, std::memory_order_release);
+        yield_ack_cv.notify_all();
         while ((act = pause_action.load(std::memory_order_acquire)) != 0) {
             if (act == 2 && !weight_slab.is_swapped_out()) {
                 destroy_subgraphs();
                 weight_slab.swap_out(stream);
             }
-            yield_cv.wait_for(lk, std::chrono::milliseconds(5));
+            yield_cv.wait_for(lk, std::chrono::milliseconds(2));
         }
+        parked_at_yield.store(0, std::memory_order_release);
         if (weight_slab.is_swapped_out()) {
             weight_slab.swap_in(stream);
         }
@@ -1473,21 +1480,37 @@ struct QImg21EngineHandle {
             }
         }
 
+        struct LoopScopeGuard {
+            std::atomic<int>& cnt;
+            std::condition_variable& ack_cv;
+            LoopScopeGuard(std::atomic<int>& c, std::condition_variable& cv) : cnt(c), ack_cv(cv) {
+                cnt.fetch_add(1, std::memory_order_acq_rel);
+            }
+            ~LoopScopeGuard() {
+                cnt.fetch_sub(1, std::memory_order_acq_rel);
+                ack_cv.notify_all();
+            }
+        } _loop_guard(in_subgraph_loop, yield_ack_cv);
+
         if (can_graph && subgraphs_ready) {
             for (int sg = 0; sg < num_sg; ++sg) {
                 check_yield_boundary(yield_wait_ms_acc, yield_cnt_acc);
                 if (!subgraphs_ready) {
                     for (int il = sg * subgraph_blocks; il < n_layers; ++il) {
+                        check_yield_boundary(yield_wait_ms_acc, yield_cnt_acc);
                         run_dit_block(main_layers[il], seq_buf, rope_cos, rope_sin,
                                       d_k_cache[il], d_v_cache[il],
                                       S_q, S_kv, kv_write_off, q_global_off, s_prefix,
                                       mask_mode, causal_within_prefix, blk_mod_base + il, prefix_clean_tokens);
+                        cudaStreamSynchronize(stream);
                     }
                     return true;
                 }
                 cudaGraphLaunch(subgraph_execs[sg], stream);
+                cudaStreamSynchronize(stream);
                 subgraphs_launched_acc++;
             }
+            check_yield_boundary(yield_wait_ms_acc, yield_cnt_acc);
             return true;
         }
 
@@ -1501,7 +1524,9 @@ struct QImg21EngineHandle {
                               S_q, S_kv, kv_write_off, q_global_off, s_prefix,
                               mask_mode, causal_within_prefix, blk_mod_base + il, prefix_clean_tokens);
             }
+            cudaStreamSynchronize(stream);
         }
+        check_yield_boundary(yield_wait_ms_acc, yield_cnt_acc);
         return true;
     }
 
@@ -1648,8 +1673,13 @@ struct QImg21EngineHandle {
                          vae_mid_fused_qkv, vae_mid_qkv, vae_mid_q, vae_mid_k, vae_mid_v, vae_mid_out);
         run_vae_resnet(vae_dec_mid1, x_cur, x_alt, H, W);
 
+        double dummy_yw = 0.0;
+        int dummy_yc = 0;
         for (size_t st = 0; st < vae_dec_up.size(); ++st) {
             for (const auto& rn : vae_dec_up[st].resnets) {
+                if (pause_action.load(std::memory_order_acquire) != 0) {
+                    check_yield_boundary(dummy_yw, dummy_yc);
+                }
                 run_vae_resnet(rn, x_cur, x_alt, H, W);
             }
             if (vae_dec_up[st].has_resample) {
@@ -1801,6 +1831,20 @@ int qimg21_engine_set_yield(QImg21EngineHandle* eng, int pause_action) {
             std::chrono::high_resolution_clock::now().time_since_epoch()).count();
         eng->pause_req_ns.store(now_ns, std::memory_order_release);
         eng->pause_action.store(pause_action, std::memory_order_release);
+        if (eng->in_subgraph_loop.load(std::memory_order_acquire) > 0) {
+            std::unique_lock<std::mutex> lk(eng->yield_mu);
+            eng->yield_ack_cv.wait_for(lk, std::chrono::milliseconds(30), [&]() {
+                return eng->parked_at_yield.load(std::memory_order_acquire) != 0 ||
+                       eng->in_subgraph_loop.load(std::memory_order_acquire) == 0;
+            });
+        } else if (pause_action == 2 && eng->engine_mu.try_lock()) {
+            cudaSetDevice(eng->device_id);
+            if (!eng->weight_slab.is_swapped_out()) {
+                eng->destroy_subgraphs();
+                eng->weight_slab.swap_out(eng->stream);
+            }
+            eng->engine_mu.unlock();
+        }
     } else {
         {
             std::lock_guard<std::mutex> lk(eng->yield_mu);

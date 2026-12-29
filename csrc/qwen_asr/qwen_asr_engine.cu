@@ -604,13 +604,18 @@ void run_audio_encoder_batch(
     h_cu_seqlens.push_back(0);
 
     for (int b = 0; b < batch_size; ++b) {
-        int ns = static_cast<int>(std::min<size_t>(num_samples_list[b], kMaxAudioSamples));
-        if (ns < 160) ns = 160;
+        int raw_ns = static_cast<int>(std::min<size_t>(num_samples_list[b], kMaxAudioSamples));
+        int ns = std::max(160, raw_ns);
         int mel_T = std::min(kMaxMelFrames, std::max(1, ns / 160));
         int num_c = (mel_T + 99) / 100;
         mel_frames_out[b] = mel_T;
 
-        cudaMemcpyAsync(ctx->d_pcm, samples_list[b], ns * sizeof(float), cudaMemcpyHostToDevice, ctx->stream);
+        if (raw_ns < ns) {
+            cudaMemsetAsync(ctx->d_pcm, 0, ns * sizeof(float), ctx->stream);
+        }
+        if (raw_ns > 0) {
+            cudaMemcpyAsync(ctx->d_pcm, samples_list[b], raw_ns * sizeof(float), cudaMemcpyHostToDevice, ctx->stream);
+        }
         cudaMemsetAsync(ctx->d_max_sortable, 0, sizeof(uint32_t), ctx->stream);
         __nv_bfloat16* d_dst_chunks = ctx->d_chunks + static_cast<size_t>(total_chunks) * 128 * 100;
         launch_stft_mel_chunk_bf16(
@@ -1338,97 +1343,111 @@ qwen_asr_cuda_ctx_t* qwen_asr_cuda_load(const qwen_asr_cuda_params_t* in_params)
         w_off += align_up(hs.nbytes, 256);
     }
 
-    auto get_t = [&](const std::string& n) -> void* {
+    bool missing_weight = false;
+    auto get_t_req = [&](const std::string& n) -> void* {
+        auto it = dev_tensors.find(n);
+        if (it == dev_tensors.end() || it->second == nullptr) {
+            std::fprintf(stderr, "[qwen_asr_cuda] FATAL missing uploaded weight tensor: %s\n", n.c_str());
+            missing_weight = true;
+            return nullptr;
+        }
+        return it->second;
+    };
+    auto get_t_opt = [&](const std::string& n) -> void* {
         auto it = dev_tensors.find(n);
         return (it != dev_tensors.end()) ? it->second : nullptr;
     };
 
-    ctx->w_mel_filters = static_cast<const float*>(get_t("front.mel_filters"));
-    ctx->w_hann = static_cast<const float*>(get_t("front.hann_window"));
-    ctx->w_audio_pos_emb = static_cast<const __nv_bfloat16*>(get_t("audio.pos_emb"));
-    ctx->w_conv1_w = static_cast<const __nv_bfloat16*>(get_t("audio.conv1.w"));
-    ctx->w_conv1_b = static_cast<const float*>(get_t("audio.conv1.b"));
-    ctx->w_conv2_w = static_cast<const __nv_bfloat16*>(get_t("audio.conv2.w"));
-    ctx->w_conv2_b = static_cast<const float*>(get_t("audio.conv2.b"));
-    ctx->w_conv3_w = static_cast<const __nv_bfloat16*>(get_t("audio.conv3.w"));
-    ctx->w_conv3_b = static_cast<const float*>(get_t("audio.conv3.b"));
-    ctx->w_conv_out_w = static_cast<const __nv_bfloat16*>(get_t("audio.conv_out.w"));
+    ctx->w_mel_filters = static_cast<const float*>(get_t_req("front.mel_filters"));
+    ctx->w_hann = static_cast<const float*>(get_t_req("front.hann_window"));
+    ctx->w_audio_pos_emb = static_cast<const __nv_bfloat16*>(get_t_req("audio.pos_emb"));
+    ctx->w_conv1_w = static_cast<const __nv_bfloat16*>(get_t_req("audio.conv1.w"));
+    ctx->w_conv1_b = static_cast<const float*>(get_t_req("audio.conv1.b"));
+    ctx->w_conv2_w = static_cast<const __nv_bfloat16*>(get_t_req("audio.conv2.w"));
+    ctx->w_conv2_b = static_cast<const float*>(get_t_req("audio.conv2.b"));
+    ctx->w_conv3_w = static_cast<const __nv_bfloat16*>(get_t_req("audio.conv3.w"));
+    ctx->w_conv3_b = static_cast<const float*>(get_t_req("audio.conv3.b"));
+    ctx->w_conv_out_w = static_cast<const __nv_bfloat16*>(get_t_req("audio.conv_out.w"));
 
     for (int l = 0; l < kAudioLayers; ++l) {
         std::string pfx = "audio.l" + std::to_string(l) + ".";
         auto& al = ctx->w_audio_layers[l];
-        al.ln1_w = static_cast<const float*>(get_t(pfx + "ln1.w"));
-        al.ln1_b = static_cast<const float*>(get_t(pfx + "ln1.b"));
-        al.qkv_w = static_cast<const __nv_bfloat16*>(get_t(pfx + "qkv.w"));
-        al.qkv_b = static_cast<const float*>(get_t(pfx + "qkv.b"));
-        al.out_w = static_cast<const __nv_bfloat16*>(get_t(pfx + "out.w"));
-        al.out_b = static_cast<const float*>(get_t(pfx + "out.b"));
-        al.ln2_w = static_cast<const float*>(get_t(pfx + "ln2.w"));
-        al.ln2_b = static_cast<const float*>(get_t(pfx + "ln2.b"));
-        al.fc1_w = static_cast<const __nv_bfloat16*>(get_t(pfx + "fc1.w"));
-        al.fc1_b = static_cast<const float*>(get_t(pfx + "fc1.b"));
-        al.fc2_w = static_cast<const __nv_bfloat16*>(get_t(pfx + "fc2.w"));
-        al.fc2_b = static_cast<const float*>(get_t(pfx + "fc2.b"));
+        al.ln1_w = static_cast<const float*>(get_t_req(pfx + "ln1.w"));
+        al.ln1_b = static_cast<const float*>(get_t_req(pfx + "ln1.b"));
+        al.qkv_w = static_cast<const __nv_bfloat16*>(get_t_req(pfx + "qkv.w"));
+        al.qkv_b = static_cast<const float*>(get_t_req(pfx + "qkv.b"));
+        al.out_w = static_cast<const __nv_bfloat16*>(get_t_req(pfx + "out.w"));
+        al.out_b = static_cast<const float*>(get_t_req(pfx + "out.b"));
+        al.ln2_w = static_cast<const float*>(get_t_req(pfx + "ln2.w"));
+        al.ln2_b = static_cast<const float*>(get_t_req(pfx + "ln2.b"));
+        al.fc1_w = static_cast<const __nv_bfloat16*>(get_t_req(pfx + "fc1.w"));
+        al.fc1_b = static_cast<const float*>(get_t_req(pfx + "fc1.b"));
+        al.fc2_w = static_cast<const __nv_bfloat16*>(get_t_req(pfx + "fc2.w"));
+        al.fc2_b = static_cast<const float*>(get_t_req(pfx + "fc2.b"));
     }
-    ctx->w_audio_ln_post_w = static_cast<const float*>(get_t("audio.ln_post.w"));
-    ctx->w_audio_ln_post_b = static_cast<const float*>(get_t("audio.ln_post.b"));
-    ctx->w_proj1_w = static_cast<const __nv_bfloat16*>(get_t("audio.proj1.w"));
-    ctx->w_proj1_b = static_cast<const float*>(get_t("audio.proj1.b"));
-    ctx->w_proj2_w = static_cast<const __nv_bfloat16*>(get_t("audio.proj2.w"));
-    ctx->w_proj2_b = static_cast<const float*>(get_t("audio.proj2.b"));
+    ctx->w_audio_ln_post_w = static_cast<const float*>(get_t_req("audio.ln_post.w"));
+    ctx->w_audio_ln_post_b = static_cast<const float*>(get_t_req("audio.ln_post.b"));
+    ctx->w_proj1_w = static_cast<const __nv_bfloat16*>(get_t_req("audio.proj1.w"));
+    ctx->w_proj1_b = static_cast<const float*>(get_t_req("audio.proj1.b"));
+    ctx->w_proj2_w = static_cast<const __nv_bfloat16*>(get_t_req("audio.proj2.w"));
+    ctx->w_proj2_b = static_cast<const float*>(get_t_req("audio.proj2.b"));
 
-    ctx->w_embed_tokens = static_cast<const __nv_bfloat16*>(get_t("dec.embed_tokens.w"));
-    ctx->w_lm_head_fp8 = static_cast<const __nv_fp8_storage_t*>(get_t("dec.lm_head.fp8"));
-    ctx->w_lm_head_scale_row = static_cast<const float*>(get_t("dec.lm_head.scale_row"));
-    ctx->w_dec_norm = static_cast<const __nv_bfloat16*>(get_t("dec.norm.w"));
+    ctx->w_embed_tokens = static_cast<const __nv_bfloat16*>(get_t_req("dec.embed_tokens.w"));
+    ctx->w_lm_head_fp8 = static_cast<const __nv_fp8_storage_t*>(get_t_req("dec.lm_head.fp8"));
+    ctx->w_lm_head_scale_row = static_cast<const float*>(get_t_req("dec.lm_head.scale_row"));
+    ctx->w_dec_norm = static_cast<const __nv_bfloat16*>(get_t_req("dec.norm.w"));
 
     for (int l = 0; l < kDecLayers; ++l) {
         std::string pfx = "dec.l" + std::to_string(l) + ".";
         auto& dl = ctx->w_dec_layers[l];
-        dl.in_norm_w = static_cast<const __nv_bfloat16*>(get_t(pfx + "in_norm.w"));
-        dl.post_norm_w = static_cast<const __nv_bfloat16*>(get_t(pfx + "post_norm.w"));
-        dl.q_norm_w = static_cast<const __nv_bfloat16*>(get_t(pfx + "q_norm.w"));
-        dl.k_norm_w = static_cast<const __nv_bfloat16*>(get_t(pfx + "k_norm.w"));
+        dl.in_norm_w = static_cast<const __nv_bfloat16*>(get_t_req(pfx + "in_norm.w"));
+        dl.post_norm_w = static_cast<const __nv_bfloat16*>(get_t_req(pfx + "post_norm.w"));
+        dl.q_norm_w = static_cast<const __nv_bfloat16*>(get_t_req(pfx + "q_norm.w"));
+        dl.k_norm_w = static_cast<const __nv_bfloat16*>(get_t_req(pfx + "k_norm.w"));
 
-        dl.qkv_bf16 = static_cast<const __nv_bfloat16*>(get_t(pfx + "qkv.bf16"));
-        dl.qkv_fp8 = static_cast<const __nv_fp8_storage_t*>(get_t(pfx + "qkv.fp8"));
-        dl.qkv_scale_row = static_cast<const float*>(get_t(pfx + "qkv.scale_row"));
+        dl.qkv_bf16 = static_cast<const __nv_bfloat16*>(p.use_fp8_gemm ? get_t_opt(pfx + "qkv.bf16") : get_t_req(pfx + "qkv.bf16"));
+        dl.qkv_fp8 = static_cast<const __nv_fp8_storage_t*>(p.use_fp8_gemm ? get_t_req(pfx + "qkv.fp8") : get_t_opt(pfx + "qkv.fp8"));
+        dl.qkv_scale_row = static_cast<const float*>(get_t_req(pfx + "qkv.scale_row"));
 
-        dl.o_bf16 = static_cast<const __nv_bfloat16*>(get_t(pfx + "o.bf16"));
-        dl.o_fp8 = static_cast<const __nv_fp8_storage_t*>(get_t(pfx + "o.fp8"));
-        dl.o_scale_row = static_cast<const float*>(get_t(pfx + "o.scale_row"));
+        dl.o_bf16 = static_cast<const __nv_bfloat16*>(p.use_fp8_gemm ? get_t_opt(pfx + "o.bf16") : get_t_req(pfx + "o.bf16"));
+        dl.o_fp8 = static_cast<const __nv_fp8_storage_t*>(p.use_fp8_gemm ? get_t_req(pfx + "o.fp8") : get_t_opt(pfx + "o.fp8"));
+        dl.o_scale_row = static_cast<const float*>(get_t_req(pfx + "o.scale_row"));
 
-        dl.gu_bf16 = static_cast<const __nv_bfloat16*>(get_t(pfx + "gu.bf16"));
-        dl.gu_fp8 = static_cast<const __nv_fp8_storage_t*>(get_t(pfx + "gu.fp8"));
-        dl.gu_scale_row = static_cast<const float*>(get_t(pfx + "gu.scale_row"));
+        dl.gu_bf16 = static_cast<const __nv_bfloat16*>(p.use_fp8_gemm ? get_t_opt(pfx + "gu.bf16") : get_t_req(pfx + "gu.bf16"));
+        dl.gu_fp8 = static_cast<const __nv_fp8_storage_t*>(p.use_fp8_gemm ? get_t_req(pfx + "gu.fp8") : get_t_opt(pfx + "gu.fp8"));
+        dl.gu_scale_row = static_cast<const float*>(get_t_req(pfx + "gu.scale_row"));
 
-        dl.down_bf16 = static_cast<const __nv_bfloat16*>(get_t(pfx + "down.bf16"));
-        dl.down_fp8 = static_cast<const __nv_fp8_storage_t*>(get_t(pfx + "down.fp8"));
-        dl.down_scale_row = static_cast<const float*>(get_t(pfx + "down.scale_row"));
+        dl.down_bf16 = static_cast<const __nv_bfloat16*>(p.use_fp8_gemm ? get_t_opt(pfx + "down.bf16") : get_t_req(pfx + "down.bf16"));
+        dl.down_fp8 = static_cast<const __nv_fp8_storage_t*>(p.use_fp8_gemm ? get_t_req(pfx + "down.fp8") : get_t_opt(pfx + "down.fp8"));
+        dl.down_scale_row = static_cast<const float*>(get_t_req(pfx + "down.scale_row"));
+    }
+    if (missing_weight) {
+        qwen_asr_cuda_free(ctx);
+        return nullptr;
     }
 
     // 3. Allocate Single Contiguous AOT Static Scratch Arena (0 runtime cudaMalloc!)
-    const int B_max = ctx->alloc_batch;
+    const int B_max = std::max(ctx->alloc_batch, 16);
     const int S_max = ctx->params.max_seq_len;
     const size_t kv_layer_bytes = align_up(static_cast<size_t>(B_max) * S_max * kDecKvDim * 2, 256);
 
-    // Compute big transient stage requirement: max(Audio CNN, Decoder Prefill, KDN BF16 roundtrip)
-    const int max_tot_chunks = std::min(B_max * 16, 120); // supports e.g. B=8x15s or 1x60s+
+    // Compute big transient stage requirement: max(Audio CNN, Decoder Prefill, KDN BF16 roundtrip) + 512 MiB headroom
+    const int max_tot_chunks = std::max(B_max * 32, 256);
     const size_t cnn_need =
         align_up(static_cast<size_t>(max_tot_chunks) * 13 * kDecHidden * 2, 256) +
         align_up(static_cast<size_t>(max_tot_chunks) * 480 * 64 * 50 * 2, 256) +
         align_up(static_cast<size_t>(max_tot_chunks) * 32 * 25 * 4320 * 2, 256) +
         align_up(static_cast<size_t>(max_tot_chunks) * 32 * 25 * 480 * 2, 256);
 
-    const int max_prefill_tokens = std::max(S_max, B_max * 512);
+    const int max_prefill_tokens = std::max(S_max * 2, B_max * 768);
     const size_t prefill_need =
-        align_up(static_cast<size_t>(max_prefill_tokens) * (kDecHidden * 4 + kDecQkvDim + kDecGuDim + kDecInter) * 2, 4096) +
-        16ULL * 1024ULL * 1024ULL;
+        align_up(static_cast<size_t>(max_prefill_tokens) * (kDecHidden * 5 + kDecQkvDim + kDecGuDim + kDecInter) * 2, 4096) +
+        32ULL * 1024ULL * 1024ULL;
 
     const size_t kdn_bf16_need =
-        align_up(2ULL * 28ULL * 2ULL * kMaxKdnTokens * kDecKvDim * 2ULL, 4096) + 4ULL * 1024ULL * 1024ULL;
+        align_up(2ULL * 28ULL * 2ULL * kMaxKdnTokens * kDecKvDim * 2ULL, 4096) + 16ULL * 1024ULL * 1024ULL;
 
-    ctx->stage_big_bytes = std::max({cnn_need, prefill_need, kdn_bf16_need});
+    ctx->stage_big_bytes = std::max({cnn_need, prefill_need, kdn_bf16_need}) + (512ULL << 20);
 
     size_t arena_sz = 0;
     auto bump = [&](size_t nb) -> size_t {
@@ -1452,7 +1471,7 @@ qwen_asr_cuda_ctx_t* qwen_asr_cuda_load(const qwen_asr_cuda_params_t* in_params)
     size_t o_chunks = bump(static_cast<size_t>(max_tot_chunks) * 128 * 100 * 2);
     size_t o_src_chunk = bump(static_cast<size_t>(B_max) * kMaxAudioTokens * sizeof(int32_t));
     size_t o_src_fpos = bump(static_cast<size_t>(B_max) * kMaxAudioTokens * sizeof(int32_t));
-    size_t o_cu_seq = bump(static_cast<size_t>(B_max * 16 + 16) * sizeof(int32_t));
+    size_t o_cu_seq = bump(static_cast<size_t>(B_max * 64 + 64) * sizeof(int32_t));
     size_t o_stage_big = bump(ctx->stage_big_bytes);
 
     // Persistent Decode Buffers (sized for 16 so any bucket <= 16 fits)
@@ -1496,8 +1515,9 @@ qwen_asr_cuda_ctx_t* qwen_asr_cuda_load(const qwen_asr_cuda_params_t* in_params)
     }
     ctx->d_k_ptrs_dev = reinterpret_cast<__nv_bfloat16**>(ctx->d_arena + o_k_ptrs);
     ctx->d_v_ptrs_dev = reinterpret_cast<__nv_bfloat16**>(ctx->d_arena + o_v_ptrs);
-    cudaMemcpyAsync(ctx->d_k_ptrs_dev, h_k_ptrs, sizeof(h_k_ptrs), cudaMemcpyHostToDevice, ctx->stream);
-    cudaMemcpyAsync(ctx->d_v_ptrs_dev, h_v_ptrs, sizeof(h_v_ptrs), cudaMemcpyHostToDevice, ctx->stream);
+    cudaStreamSynchronize(ctx->stream);
+    cudaMemcpy(ctx->d_k_ptrs_dev, h_k_ptrs, sizeof(h_k_ptrs), cudaMemcpyHostToDevice);
+    cudaMemcpy(ctx->d_v_ptrs_dev, h_v_ptrs, sizeof(h_v_ptrs), cudaMemcpyHostToDevice);
 
     ctx->d_pcm = reinterpret_cast<float*>(ctx->d_arena + o_pcm);
     ctx->d_mel_raw = reinterpret_cast<float*>(ctx->d_arena + o_mel_raw);
@@ -1582,40 +1602,94 @@ qwen_asr_cuda_ctx_t* qwen_asr_cuda_load(const qwen_asr_cuda_params_t* in_params)
     // Release mmap pages back to page cache now that weights are resident in HBM
     ::madvise(ctx->hycore_mmap, ctx->hycore_bytes, MADV_DONTNEED);
 
-    // 5. Capture 6-Bucket CUDA Graphs & Warm Kernels
+    // 5. Eager Warmup + Capture 6-Bucket CUDA Graphs (ThreadLocal mode + safe eager fallback)
+    for (int b = 0; b < 16; ++b) {
+        cudaMemcpyAsync(ctx->d_dec_h + static_cast<size_t>(b) * kDecHidden,
+                        ctx->w_embed_tokens, kDecHidden * sizeof(__nv_bfloat16),
+                        cudaMemcpyDeviceToDevice, ctx->stream);
+    }
+    cudaMemsetAsync(ctx->d_decode_pos, 0, 16 * sizeof(int32_t), ctx->stream);
+    cudaStreamSynchronize(ctx->stream);
+
+    // Pre-warm decode kernels eagerly once before stream capture so SM120 cubins are loaded outside capture!
+    enqueue_decode_step(ctx, 1);
+    cudaError_t warm_err = cudaStreamSynchronize(ctx->stream);
+    if (warm_err != cudaSuccess) {
+        std::fprintf(stderr, "[qwen_asr_cuda] FATAL eager decode warmup failed: %s\n", cudaGetErrorString(warm_err));
+        qwen_asr_cuda_free(ctx);
+        return nullptr;
+    }
+
     if (p.use_cuda_graph) {
+        const int cap_B = ctx->alloc_batch;
         std::vector<int> bucket_candidates;
-        if (B_max >= 16) bucket_candidates = {1, 2, 4, 8, 12, 16};
-        else if (B_max >= 8) bucket_candidates = {1, 2, 3, 4, 6, 8};
+        if (cap_B >= 16) bucket_candidates = {1, 2, 4, 8, 12, 16};
+        else if (cap_B >= 8) bucket_candidates = {1, 2, 3, 4, 6, 8};
         else {
             for (int b : {1, 2, 3, 4, 6, 8}) {
-                if (b <= B_max) bucket_candidates.push_back(b);
+                if (b <= cap_B) bucket_candidates.push_back(b);
             }
-            if (bucket_candidates.empty() || bucket_candidates.back() != B_max) bucket_candidates.push_back(B_max);
+            if (bucket_candidates.empty() || bucket_candidates.back() != cap_B) bucket_candidates.push_back(cap_B);
         }
 
         for (int bg : bucket_candidates) {
             cudaMemsetAsync(ctx->d_decode_pos, 0, 16 * sizeof(int32_t), ctx->stream);
-            cudaStreamSynchronize(ctx->stream);
+            enqueue_decode_step(ctx, bg);
+            cudaMemsetAsync(ctx->d_decode_pos, 0, 16 * sizeof(int32_t), ctx->stream);
+            if (cudaStreamSynchronize(ctx->stream) != cudaSuccess) {
+                std::fprintf(stderr, "[qwen_asr_cuda] WARN pre-capture eager bg=%d failed, disabling CUDA Graph\n", bg);
+                cudaGetLastError();
+                ctx->params.use_cuda_graph = 0;
+                break;
+            }
 
             GraphBucket gb{};
             gb.batch_size = bg;
-            if (cudaStreamBeginCapture(ctx->stream, cudaStreamCaptureModeGlobal) == cudaSuccess) {
+            cudaError_t e1 = cudaStreamBeginCapture(ctx->stream, cudaStreamCaptureModeThreadLocal);
+            if (e1 == cudaSuccess) {
                 enqueue_decode_step(ctx, bg);
-                if (cudaStreamEndCapture(ctx->stream, &gb.graph) == cudaSuccess && gb.graph) {
-                    cudaGraphInstantiateWithFlags(&gb.exec, gb.graph, 0);
+                cudaError_t e2 = cudaStreamEndCapture(ctx->stream, &gb.graph);
+                if (e2 == cudaSuccess && gb.graph) {
+                    cudaError_t e3 = cudaGraphInstantiate(&gb.exec, gb.graph, 0);
+                    if (e3 != cudaSuccess) {
+                        std::fprintf(stderr, "[qwen_asr_cuda] WARN cudaGraphInstantiate(bg=%d) failed: %s\n",
+                                     bg, cudaGetErrorString(e3));
+                        cudaGetLastError();
+                        gb.exec = nullptr;
+                    }
+                } else {
+                    std::fprintf(stderr, "[qwen_asr_cuda] WARN cudaStreamEndCapture(bg=%d) failed: %s\n",
+                                 bg, cudaGetErrorString(e2));
+                    cudaGetLastError();
                 }
+            } else {
+                std::fprintf(stderr, "[qwen_asr_cuda] WARN cudaStreamBeginCapture(bg=%d) failed: %s\n",
+                             bg, cudaGetErrorString(e1));
+                cudaGetLastError();
             }
+
             if (gb.exec) {
+                bool ok = true;
                 if (p.warmup_on_init) {
-                    cudaGraphLaunch(gb.exec, ctx->stream);
-                    cudaStreamSynchronize(ctx->stream);
+                    cudaError_t el = cudaGraphLaunch(gb.exec, ctx->stream);
+                    cudaError_t es = cudaStreamSynchronize(ctx->stream);
+                    if (el != cudaSuccess || es != cudaSuccess) {
+                        std::fprintf(stderr, "[qwen_asr_cuda] WARN cudaGraphLaunch(bg=%d) failed (%s / %s), falling back to eager\n",
+                                     bg, cudaGetErrorString(el), cudaGetErrorString(es));
+                        cudaGetLastError();
+                        cudaGraphExecDestroy(gb.exec);
+                        if (gb.graph) cudaGraphDestroy(gb.graph);
+                        gb.exec = nullptr;
+                        gb.graph = nullptr;
+                        ok = false;
+                    }
                 }
-                ctx->graphs.push_back(gb);
+                if (ok) ctx->graphs.push_back(gb);
+            } else if (gb.graph) {
+                cudaGraphDestroy(gb.graph);
             }
         }
-    } else if (p.warmup_on_init) {
-        enqueue_decode_step(ctx, 1);
+        cudaMemsetAsync(ctx->d_decode_pos, 0, 16 * sizeof(int32_t), ctx->stream);
         cudaStreamSynchronize(ctx->stream);
     }
 

@@ -488,7 +488,8 @@ __global__ void embed_tokens_bf16_kernel(
     if (idx >= total) return;
     const int d = static_cast<int>(idx % hidden_size);
     const int i = static_cast<int>(idx / hidden_size);
-    const int tok = d_token_ids[i];
+    int tok = d_token_ids[i];
+    if (tok < 0 || tok >= 151936) tok = 0;
     d_out[idx] = d_embed_table[static_cast<size_t>(tok) * hidden_size + d];
 }
 
@@ -641,9 +642,9 @@ __global__ void gqa_prefill_causal_attn_bf16_kernel(
     const int lane = tid & 31;
 
     const int s = s_block + wid;
-    const int base_pos = d_base_pos[b];
-    const int causal_limit = (s < valid_s) ? (base_pos + s + 1) : 0;
-    const int block_max_t = base_pos + min(s_block + 3, valid_s - 1) + 1;
+    const int base_pos = max(0, d_base_pos[b]);
+    const int causal_limit = (s < valid_s) ? min(max_seq, base_pos + s + 1) : 0;
+    const int block_max_t = min(max_seq, base_pos + min(s_block + 3, valid_s - 1) + 1);
 
     __shared__ __nv_bfloat16 s_k[32][128];
     __shared__ __nv_bfloat16 s_v[32][128];
@@ -848,7 +849,9 @@ __global__ void sm120_fp8_gemv_bf16_kernel(
         for (int idx = tid; idx < B * 512; idx += 128) {
             int bi = idx >> 9;
             int ki = idx & 511;
-            s_x[bi][ki] = d_x[static_cast<size_t>(bi) * K + k_base + ki];
+            s_x[bi][ki] = (k_base + ki < K)
+                              ? d_x[static_cast<size_t>(bi) * K + k_base + ki]
+                              : __float2bfloat16(0.0f);
         }
         __syncthreads();
 
@@ -868,7 +871,7 @@ __global__ void sm120_fp8_gemv_bf16_kernel(
         #pragma unroll
         for (int r = 0; r < 4; ++r) {
             const int n = n0 + r;
-            if (n < N) {
+            if (n < N && (k_base + k_lane + 16 <= K)) {
                 const uint4 w_u4 = *reinterpret_cast<const uint4*>(
                     d_w_fp8 + static_cast<size_t>(n) * K + k_base + k_lane);
                 const uint16_t* pairs = reinterpret_cast<const uint16_t*>(&w_u4);
@@ -1007,7 +1010,7 @@ __global__ void argmax_stage1_bf16_kernel(
     const int tid = threadIdx.x;  // 256
 
     const __nv_bfloat16* row = d_logits + static_cast<size_t>(b) * vocab_size;
-    float best_v = -1e30f;
+    float best_v = -3.402823466e+38f;
     int32_t best_i = 0;
 
     for (int i = chunk * 256 + tid; i < vocab_size; i += 128 * 256) {
@@ -1040,18 +1043,19 @@ __global__ void argmax_stage1_bf16_kernel(
     __syncthreads();
 
     if (wid == 0) {
-        float v = (lane < 8) ? s_v[lane] : -1e30f;
-        int32_t ix = (lane < 8) ? s_i[lane] : INT32_MAX;
+        float v = (lane < 8) ? s_v[lane] : -3.402823466e+38f;
+        int32_t ix = (lane < 8) ? s_i[lane] : 0;
         #pragma unroll
         for (int off = 4; off > 0; off >>= 1) {
             float ov = __shfl_down_sync(0xffffffffu, v, off);
             int32_t oi = __shfl_down_sync(0xffffffffu, ix, off);
-            if (ov > v || (ov == v && oi < ix)) {
+            if ((lane + off < 8) && (ov > v || (ov == v && oi < ix))) {
                 v = ov;
                 ix = oi;
             }
         }
         if (lane == 0) {
+            if (ix < 0 || ix >= vocab_size) ix = 0;
             d_block_vals[b * 128 + chunk] = v;
             d_block_idxs[b * 128 + chunk] = ix;
         }
@@ -1075,8 +1079,8 @@ __global__ void argmax_stage2_embed_advance_kernel(
     __shared__ int32_t s_i[4];
     __shared__ int32_t s_best_tok;
 
-    float v = (tid < 128) ? d_block_vals[b * 128 + tid] : -1e30f;
-    int32_t ix = (tid < 128) ? d_block_idxs[b * 128 + tid] : INT32_MAX;
+    float v = (tid < 128) ? d_block_vals[b * 128 + tid] : -3.402823466e+38f;
+    int32_t ix = (tid < 128) ? d_block_idxs[b * 128 + tid] : 0;
 
     if (tid < 128) {
         #pragma unroll
@@ -1104,6 +1108,7 @@ __global__ void argmax_stage2_embed_advance_kernel(
                 bi = s_i[w];
             }
         }
+        if (bi < 0 || bi >= 151936) bi = 0;
         s_best_tok = bi;
         d_next_tokens[b] = bi;
         if (advance_pos && d_decode_pos) {
@@ -1179,11 +1184,11 @@ __global__ void kdn_pack_bf16_to_fp8_e4m3_block64_kernel(
     const int lane = threadIdx.x; // 0..63
     const int64_t idx = group_id * kKdnBlockElems + lane;
     const int64_t num_groups = (total_elems + kKdnBlockElems - 1) / kKdnBlockElems;
-    if (group_id >= num_groups) return;
+    const bool valid_group = (group_id < num_groups);
 
     __shared__ float warp_max[4][2];
 
-    float val = (idx < total_elems) ? __bfloat162float(src[idx]) : 0.0f;
+    float val = (valid_group && idx < total_elems) ? __bfloat162float(src[idx]) : 0.0f;
     float aval = fabsf(val);
 
     const int sub_lane = lane & 31;
@@ -1194,6 +1199,7 @@ __global__ void kdn_pack_bf16_to_fp8_e4m3_block64_kernel(
     }
     if (sub_lane == 0) warp_max[threadIdx.y][warp_id] = aval;
     __syncthreads();
+    if (!valid_group) return;
 
     const float amax = fmaxf(warp_max[threadIdx.y][0], warp_max[threadIdx.y][1]);
     const float scale = (amax > 0.0f) ? (amax / kFp8E4m3Max) : 1.0f;

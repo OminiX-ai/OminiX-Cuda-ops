@@ -954,7 +954,7 @@ struct QImg21EngineHandle {
             (static_cast<size_t>(total_kv_layers) * 2 * kv_per_layer_bytes) +
             kdn_contig_bytes +
             (3 * vae_feat_bytes + vae_col_bytes + vae_gemm_bytes) +
-            (1800ULL << 20); // DiT activation + FP32 GEMM accumulator + modulation + RoPE tables
+            (8192ULL << 20); // DiT activation + FP32 GEMM accumulator + modulation + RoPE tables (8 GiB headroom on 96 GiB GPU)
 
         if (!arena.init(arena_cap)) return false;
 

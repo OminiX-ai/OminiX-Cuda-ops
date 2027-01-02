@@ -16,6 +16,8 @@
 
 </div>
 
+[Native FP8 GEMV](docs/NATIVE_FP8_GEMV.md) · Build the C ABI and optional SM120a CUDA library, then run the [numerical and graph checks](docs/GEMV_GPU_TEST.md).
+
 ---
 
 **`OminiX-Cuda-ops`** is the shared NVIDIA Blackwell (`SM120`, `8× RTX PRO 6000 Blackwell Max-Q`) kernel and native C++17/CUDA operator foundation of the OminiX CUDA inference stack (the CUDA counterpart to `OminiX-ai/ominix-aiv-kernels` on Huawei Ascend). It consolidates two zero-lock-in layers:

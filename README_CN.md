@@ -14,6 +14,8 @@
 
 </div>
 
+[原生 FP8 GEMV](docs/NATIVE_FP8_GEMV.md) · 构建 C 接口和可选的 SM120a CUDA 库，按[数值与 CUDA Graph 测试说明](docs/GEMV_GPU_TEST.md)验收。
+
 ---
 
 **`OminiX-Cuda-ops`** 是 OminiX CUDA 五模态推理栈面向 **8× NVIDIA RTX PRO 6000 Blackwell Max-Q (`SM120`)** 的共享底层算子与 C++17/CUDA 原生引擎库（对标昇腾侧 `OminiX-ai/ominix-aiv-kernels`），由两大零框架耦合层组成：
